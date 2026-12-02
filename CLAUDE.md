@@ -36,7 +36,7 @@ A usuária trabalha com os dois:
   - `config.js`: URL e chave pública do Supabase (não mexer).
   - `supabase/schema.sql`: banco inteiro, **idempotente** (rodar de novo não estraga). Cada versão é um bloco no fim ("-- vN ..."), antes da seção "Arquivos: fotos do consultório".
   - `supabase/functions/push/index.ts`: função Edge `push` (Web Push com VAPID e agenda .ics). Precisa de "Enforce JWT verification" desligado.
-  - `sw.js` (cache `thalia-v12`; aumente a versão a cada publicação), `manifest.webmanifest`, `assets/`, `README.md` (guia da usuária).
+  - `sw.js` (cache `thalia-v13`; aumente a versão a cada publicação), `manifest.webmanifest`, `assets/`, `README.md` (guia da usuária).
 - `docs/`: `proximas-melhorias.md` (lista de pedidos e histórico) e `termos-de-uso.md` (texto da versão 1 dos termos).
 - `docs/fotos-dra-thalia/`: fotos da Dra. Thalia para trabalhos com a imagem dela (site, apresentação, cartaz, redes). Leia o `LEIA-ME.md` da pasta antes de usar. **Não vão para o site (nem para nenhum material) sem a usuária escolher qual foto usar**; antes de publicar, otimizar (WebP, até 1200 px). Nunca usar em modelos de outros clientes.
 - `ferramentas/`: testes e geradores dos PDFs (não vão para o site).
@@ -45,6 +45,7 @@ A usuária trabalha com os dois:
 - Supabase: Postgres com RLS e funções `security definer` (`is_admin()`, `is_admin_completo()`, `meu_acesso()`, `reservar`, `cancelar`, planos, termos, calculadora…), pg_cron (`rotina_diaria`), pg_net + Brevo (e-mails), Vault (`brevo_api_key`, `vapid_privada`), Storage (`fotos` público, `comprovantes` e `pacientes` privados), Realtime.
 - Ajustes especiais no banco: `app.bypass` (migrações), `app.silencioso` (sem avisos). O Supabase tem `pg-safeupdate`: DELETE precisa de WHERE.
 - Preços: R$ 50/h até 3h; períodos 8–13, 13–18 e 18–22 a R$ 180; diária 8–18 R$ 350; dia todo R$ 530; mais de 3h cruzando períodos = falar com a Dra. Planos mensais: diária R$ 1.000/mês, meio período R$ 600/mês (valor fixo mesmo com 5 semanas), crédito avisando com 3 dias. Cancelar/remarcar pelo site até 4h antes, com reembolso.
+- Meia hora (v15): dentista pode começar às :30 (ex.: 13h30–14h30), sempre em horas inteiras, até o limite de horas avulsas. No banco, cada vaga (`slots`) vale meia hora (`metade` 0/1; quem grava hora inteira ganha as duas metades por gatilho) e a reserva tem `meia` + colunas calculadas `ini`/`fim` (13.5). No site, horas podem ser fracionárias (`b.from` = 13.5), `keyOf()` gera chaves de meia hora e `hh()`/`hTxt()` formatam.
 - Status de reserva: `ativo`, `cancelado`, `credito` (dia de plano liberado), `taxa` (cancelada com taxa); falta registrada em `falta`.
 - Termos de uso: aceite obrigatório no cadastro (rolagem até o fim), novas versões pedem novo aceite.
 - Login único (v9): um botão "Entrar"; quem é admin vai para `#admin`, dentista para `#dentista`. Níveis de admin: `completo` e `agenda`.
@@ -61,6 +62,7 @@ bash rodar.sh t9 ../../consultorio-thalia/supabase/schema.sql pre9.sql   # insta
 sudo -u postgres psql -q -d t9 -f test10.sql 2>&1 | grep -E '^C[0-9]|ERROR'   # compare com out10.txt (calculadora v10)
 bash rodar.sh f9 ../../consultorio-thalia/supabase/schema.sql ../../consultorio-thalia/supabase/schema.sql   # rodar 2x sem erro
 ```
+`test15.sql` (meia hora, v15): banco novo com schema + pre9, compare as linhas `M…`/`ERROR` com `out15.txt`. No Windows o Postgres 16 fica em `C:\Program Files\PostgreSQL\16` (serviço `postgresql-16`, usuário `postgres`, senha local de teste `teste-local-123`).
 `stub*.sql` simulam `auth`, `storage`, `vault`, `net`. Compare a saída do test9 com `out9.txt` (já com as regras da v10) usando só as linhas `N…` e `ERROR`. Teste sempre: instalação do zero, rodar o schema duas vezes e permissões (admin completo, admin da agenda, dentista, visitante).
 
 ### Navegador (Playwright + Chromium, supabase-js simulado)
@@ -68,6 +70,7 @@ bash rodar.sh f9 ../../consultorio-thalia/supabase/schema.sql ../../consultorio-
 cd consultorio-thalia && python3 -m http.server 8765 &
 cd ferramentas/testes-navegador && python3 e2e10.py    # deve terminar com "FALHAS: 0" e "erros JS: []" (e2e10.py v8 = banco antigo)
 python3 e2e10_visual.py   # efeitos, Desfazer, login, temas claro/escuro, 390 px e computador (liga as animações)
+python3 e2e15_meia_hora.py  # reservas começando na meia hora (v15)
 ```
 - `mock-supabase.js` simula o supabase-js (tabelas, RLS, RPCs). Se criar tabela ou função nova, implemente no mock também.
 - Os `r9_e2e*.py` são testes de regressão das versões anteriores. O `e2e9.py` ficou desatualizado (calculadora da v9); use o `e2e10.py`.

@@ -14,7 +14,7 @@ N5 is_admin|t|f
 N5 ve pacientes|0|0|0
 N5 insere paciente
 psql:test9.sql:31: ERROR:  new row violates row-level security policy for table "pacientes"
-N5 ve slots consulta|1
+N5 ve slots consulta|2
 psql:test9.sql:33: ERROR:  SEM_PERMISSAO
 psql:test9.sql:34: ERROR:  SEM_PERMISSAO
 psql:test9.sql:35: ERROR:  SEM_PERMISSAO

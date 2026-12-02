@@ -3,7 +3,7 @@
 ## 📋 Próximo patch (acumulando)
 Quando a usuária disser **"Vamos subir o patch note"**: implementar tudo desta lista de uma vez, testar, entregar e passar o passo a passo de publicação (SQL no Supabase → GitHub → Vercel).
 
-Base atual: **v14** (27/11/2026).
+Base atual: **v15** (01/12/2026).
 
 ### Pedidos anotados
 (nenhum pendente)
@@ -22,6 +22,13 @@ Base atual: **v14** (27/11/2026).
 - Versão do manual otimizada para celular (páginas estreitas, letra maior).
 
 ## Histórico
+### v15 (01/12/2026)
+- Dentistas podem começar o aluguel na **meia hora** (ex.: 13h30 às 14h30), pedido da usuária. Sempre em horas inteiras (mínimo 1 hora, nada de só 30 min) e com o mesmo preço por hora. Começando na meia hora vai até o limite de horas avulsas (3h); períodos e diária continuam na hora cheia.
+- Nova reserva (área do dentista): seletor "Hora cheia / Meia hora" acima da grade de horários. O painel da Dra. continua reservando e bloqueando em horas cheias.
+- Banco (bloco v15 do `schema.sql`): cada vaga da agenda vale meia hora (`slots.metade`); reservas novas têm `meia`, `ini` e `fim`; `reservar(..., p_meia)`. Reservas, bloqueios, planos e consultas antigas viram as duas metades da hora (nada muda de horário). Consultas dos pacientes passam a ocupar só as meias horas que usam. E-mails, lembretes, notificações e agenda (.ics) mostram "13h30".
+- **Publicar o SQL antes do site** (o site novo manda `p_meia`).
+- Cache `thalia-v13`. Testes: banco `test15.sql` (novo, compare com `out15.txt`), `test9.sql` igual ao `out9.txt` (só a contagem de vagas de consulta passou de 1 para 2) e atualização de um banco com reservas no formato antigo; navegador `e2e15_meia_hora.py` (novo), e2e10, e2e10_visual, e2e11_seguranca e r9: 0 falhas. Tela mudou: Nova reserva do dentista (refazer o manual no chat).
+
 ### v14 (27/11/2026)
 - Efeitos na área interna (a usuária escolheu 2 a 6 do modelo `docs/modelos/interno.html`, ideias do 21st.dev; o "ingresso" ficou de fora):
   - Borda dourada girando no cartão "Sua próxima reserva" quando é hoje, amanhã ou está em andamento.

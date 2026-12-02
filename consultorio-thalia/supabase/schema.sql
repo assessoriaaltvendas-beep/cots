@@ -145,10 +145,11 @@ create trigger proteger_booking before update on public.bookings
 
 -- Reserva atômica: cria a reserva e ocupa cada hora; se alguma hora já estiver ocupada, nada é gravado.
 drop function if exists public.reservar(text, text, text, date, int, int, boolean, text, text, text);
+drop function if exists public.reservar(text, text, text, date, int, int, boolean, text, text, text, text, uuid);
 create or replace function public.reservar(
   p_nome text, p_cro text, p_tel text, p_date date, p_from int, p_to int,
   p_primeira boolean default false, p_pedido text default null, p_serie text default null, p_origem text default 'site',
-  p_email text default null, p_dentist uuid default null
+  p_email text default null, p_dentist uuid default null, p_meia boolean default false
 ) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare
@@ -159,9 +160,11 @@ declare
 begin
   if coalesce(length(trim(p_nome)), 0) < 2 then raise exception 'NOME_INVALIDO'; end if;
   if length(regexp_replace(coalesce(p_tel, ''), '\D', '', 'g')) < 10 then raise exception 'TELEFONE_INVALIDO'; end if;
-  if p_from < public.cfg_abre() or p_to > public.cfg_fecha() or p_to <= p_from then raise exception 'HORARIO_INVALIDO'; end if;
+  if p_from < public.cfg_abre() or p_to + (case when p_meia then 0.5 else 0 end) > public.cfg_fecha() or p_to <= p_from then raise exception 'HORARIO_INVALIDO'; end if;
+  -- Começando na meia hora: só horas avulsas (períodos e diária começam sempre na hora cheia).
+  if coalesce(p_meia, false) and public.usa_periodo(p_from, p_to) then raise exception 'FORA_DO_PERIODO'; end if;
   if not (extract(dow from p_date)::int = any (public.cfg_dias())) then raise exception 'DIA_FECHADO'; end if;
-  if (p_date + make_time(p_from, 0, 0)) <= public.agora_local() then raise exception 'HORARIO_PASSADO'; end if;
+  if (p_date + make_time(p_from, case when p_meia then 30 else 0 end, 0)) <= public.agora_local() then raise exception 'HORARIO_PASSADO'; end if;
   if p_date > (public.agora_local()::date + 120) then raise exception 'DATA_DISTANTE'; end if;
   if nullif(trim(p_email), '') is not null and trim(p_email) !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'EMAIL_INVALIDO'; end if;
 
@@ -182,15 +185,13 @@ begin
     if public.termos_pendentes(v_dentist) then raise exception 'TERMOS_PENDENTES'; end if;
   end if;
 
-  insert into public.bookings (dentist_id, nome, cro, tel, email, primeira, date, h_from, h_to, pedido, serie, origem)
+  insert into public.bookings (dentist_id, nome, cro, tel, email, primeira, date, h_from, h_to, pedido, serie, origem, meia)
   values (v_dentist, trim(p_nome), nullif(trim(p_cro), ''), trim(p_tel), nullif(lower(trim(p_email)), ''), coalesce(p_primeira, false),
-          p_date, p_from, p_to, nullif(trim(p_pedido), ''), p_serie, v_origem)
+          p_date, p_from, p_to, nullif(trim(p_pedido), ''), p_serie, v_origem, coalesce(p_meia, false))
   returning id into v_id;
 
   begin
-    for h in p_from .. p_to - 1 loop
-      insert into public.slots (date, hour, booking_id) values (p_date, h, v_id);
-    end loop;
+    perform public.ocupar_slots(p_date, p_from, p_to, coalesce(p_meia, false), v_id);
   exception when unique_violation then
     raise exception 'HORARIO_OCUPADO';
   end;
@@ -232,7 +233,7 @@ begin
   if not public.is_admin() then
     if b.dentist_id is distinct from auth.uid() then raise exception 'SEM_PERMISSAO'; end if;
     if b.plano_id is not null then raise exception 'PLANO_USE_CREDITO'; end if;
-    if (b.date + make_time(b.h_from, 0, 0)) - public.agora_local() < public.cfg_prazo_cancelamento() then raise exception 'FORA_DO_PRAZO'; end if;
+    if (b.date + make_time(b.h_from, case when b.meia then 30 else 0 end, 0)) - public.agora_local() < public.cfg_prazo_cancelamento() then raise exception 'FORA_DO_PRAZO'; end if;
   end if;
   perform set_config('app.bypass', 'on', true);
   delete from public.slots where booking_id = p_id;
@@ -286,7 +287,7 @@ create policy "espera: entrar" on public.espera for insert with check (dentist_i
 drop policy if exists "espera: sair" on public.espera;
 create policy "espera: sair" on public.espera for delete using (dentist_id = auth.uid() or public.is_admin());
 
-grant execute on function public.reservar(text, text, text, date, int, int, boolean, text, text, text, text, uuid) to anon, authenticated;
+grant execute on function public.reservar(text, text, text, date, int, int, boolean, text, text, text, text, uuid, boolean) to anon, authenticated;
 revoke execute on function public.bloquear(date, int, int, text) from public, anon;
 grant execute on function public.bloquear(date, int, int, text) to authenticated;
 revoke execute on function public.cancelar(uuid) from public, anon;
@@ -348,8 +349,10 @@ $$;
 create or replace function public.dia_semana(d date) returns text language sql immutable as $$
   select (array['domingo','segunda-feira','terça-feira','quarta-feira','quinta-feira','sexta-feira','sábado'])[extract(dow from d)::int + 1]
 $$;
-create or replace function public.quando_txt(d date, h1 int, h2 int) returns text language sql immutable as $$
-  select public.dia_semana(d) || ', ' || to_char(d, 'DD/MM/YYYY') || ', das ' || lpad(h1::text, 2, '0') || ':00 às ' || lpad(h2::text, 2, '0') || ':00'
+drop function if exists public.quando_txt(date, int, int);
+create or replace function public.quando_txt(d date, h1 numeric, h2 numeric) returns text language sql immutable as $$
+  select public.dia_semana(d) || ', ' || to_char(d, 'DD/MM/YYYY') || ', das ' || lpad(floor(h1)::int::text, 2, '0') || case when h1 % 1 <> 0 then ':30' else ':00' end
+    || ' às ' || lpad(floor(h2)::int::text, 2, '0') || case when h2 % 1 <> 0 then ':30' else ':00' end
 $$;
 
 -- Envia um e-mail pelo Brevo (plano gratuito). Se a chave ou o remetente não estiverem configurados, não faz nada.
@@ -393,7 +396,7 @@ begin
   select * into c from public.app_config where id = 1;
   return 'https://calendar.google.com/calendar/render?action=TEMPLATE'
     || '&text=' || public.url_enc('Consultório Thalia Santiago')
-    || '&dates=' || to_char(b.date, 'YYYYMMDD') || 'T' || lpad(b.h_from::text, 2, '0') || '0000/' || to_char(b.date, 'YYYYMMDD') || 'T' || lpad(b.h_to::text, 2, '0') || '0000'
+    || '&dates=' || to_char(b.date + make_interval(mins => (b.ini * 60)::int), 'YYYYMMDD"T"HH24MISS') || '/' || to_char(b.date + make_interval(mins => (b.fim * 60)::int), 'YYYYMMDD"T"HH24MISS')
     || '&ctz=America/Sao_Paulo&location=' || public.url_enc(c.endereco);
 end $$;
 
@@ -406,15 +409,15 @@ begin
   if new.origem in ('bloqueio', 'plano') then return new; end if;
   select * into c from public.app_config where id = 1;
   select coalesce(d.email, new.email) into dest from (select 1) x left join public.dentists d on d.id = new.dentist_id;
-  perform public.enviar_email(dest, new.nome, 'Reserva confirmada · ' || to_char(new.date, 'DD/MM') || ' às ' || lpad(new.h_from::text, 2, '0') || 'h',
+  perform public.enviar_email(dest, new.nome, 'Reserva confirmada · ' || to_char(new.date, 'DD/MM') || ' às ' || public.h_txt(new.ini),
     '<p>Olá, ' || public.esc_html(split_part(new.nome, ' ', 1)) || '!</p><p>Sua reserva do consultório está confirmada:</p>'
-    || '<p style="font-size:17px"><b>' || public.quando_txt(new.date, new.h_from, new.h_to) || '</b></p>'
+    || '<p style="font-size:17px"><b>' || public.quando_txt(new.date, new.ini, new.fim) || '</b></p>'
     || '<p>Você recebe um lembrete por e-mail 2 horas antes.</p>'
     || '<p><a href="' || public.link_agenda(new) || '" style="display:inline-block;background:#590117;color:#fff;padding:10px 18px;border-radius:999px;text-decoration:none">Adicionar à minha agenda</a></p>'
     || coalesce('<p style="color:#7a6a6e">Precisa cancelar? Pela área do dentista, até ' || extract(epoch from public.cfg_prazo_cancelamento())::int / 3600 || ' horas antes: <a href="' || c.site_url || '/#dentista" style="color:#590117">abrir área do dentista</a>.</p>', ''));
   perform public.enviar_email(c.email_admin, 'Dra. Thalia', 'Nova reserva · ' || new.nome,
     '<p><b>' || public.esc_html(new.nome) || '</b>' || coalesce(' (' || public.esc_html(new.cro) || ')', '') || ' reservou o consultório:</p>'
-    || '<p style="font-size:17px"><b>' || public.quando_txt(new.date, new.h_from, new.h_to) || '</b></p>'
+    || '<p style="font-size:17px"><b>' || public.quando_txt(new.date, new.ini, new.fim) || '</b></p>'
     || '<p>WhatsApp: ' || public.esc_html(new.tel) || coalesce('<br>Pedido especial: ' || public.esc_html(new.pedido), '') || '</p>'
     || coalesce('<p><a href="' || c.site_url || '/#admin" style="color:#590117">Abrir o painel</a></p>', ''));
   return new;
@@ -477,18 +480,18 @@ begin
   for r in
     select b.*, coalesce(d.email, b.email) as dest from public.bookings b left join public.dentists d on d.id = b.dentist_id
     where b.status = 'ativo' and b.origem <> 'bloqueio' and b.lembrete_em is null
-      and (b.date + make_time(b.h_from, 0, 0)) > public.agora_local()
-      and (b.date + make_time(b.h_from, 0, 0)) <= public.agora_local() + interval '2 hours'
+      and (b.date + make_time(b.h_from, case when b.meia then 30 else 0 end, 0)) > public.agora_local()
+      and (b.date + make_time(b.h_from, case when b.meia then 30 else 0 end, 0)) <= public.agora_local() + interval '2 hours'
   loop
-    if public.enviar_email(r.dest, r.nome, 'Lembrete: sua reserva começa às ' || lpad(r.h_from::text, 2, '0') || 'h',
+    if public.enviar_email(r.dest, r.nome, 'Lembrete: sua reserva começa às ' || public.h_txt(r.ini),
       '<p>Olá, ' || public.esc_html(split_part(r.nome, ' ', 1)) || '!</p><p>Passando para lembrar da sua reserva do consultório:</p>'
-      || '<p style="font-size:17px"><b>' || public.quando_txt(r.date, r.h_from, r.h_to) || '</b></p>'
+      || '<p style="font-size:17px"><b>' || public.quando_txt(r.date, r.ini, r.fim) || '</b></p>'
       || '<p>Ao terminar, faça o checklist de saída na área do dentista. Bom atendimento!</p>') then
       n := n + 1;
     end if;
     if r.dentist_id is not null then
-      perform public.push_para(array[r.dentist_id], 'Sua reserva começa às ' || r.h_from || 'h',
-        'Lembrete do consultório: ' || public.hora_txt(r.date, r.h_from, r.h_to) || '. Ao terminar, faça o checklist de saída.', './#dentista', 'lembrete-' || r.id);
+      perform public.push_para(array[r.dentist_id], 'Sua reserva começa às ' || public.h_txt(r.ini),
+        'Lembrete do consultório: ' || public.hora_txt(r.date, r.ini, r.fim) || '. Ao terminar, faça o checklist de saída.', './#dentista', 'lembrete-' || r.id);
     end if;
     perform set_config('app.bypass', 'on', true);
     update public.bookings set lembrete_em = now() where id = r.id;
@@ -637,8 +640,10 @@ language sql security definer set search_path = public as $$
 $$;
 revoke execute on function public.push_admins(text, text, text) from public, anon, authenticated;
 
-create or replace function public.hora_txt(d date, h1 int, h2 int) returns text language sql immutable as $$
-  select left(public.dia_semana(d), 3) || ', ' || to_char(d, 'DD/MM') || ', ' || h1 || 'h às ' || h2 || 'h'
+drop function if exists public.hora_txt(date, int, int);
+create or replace function public.hora_txt(d date, h1 numeric, h2 numeric) returns text language sql immutable as $$
+  select left(public.dia_semana(d), 3) || ', ' || to_char(d, 'DD/MM') || ', ' || floor(h1)::int || 'h' || case when h1 % 1 <> 0 then '30' else '' end
+    || ' às ' || floor(h2)::int || 'h' || case when h2 % 1 <> 0 then '30' else '' end
 $$;
 
 -- Apaga aparelhos que desinstalaram o app ou desligaram as notificações (o serviço responde "não existe mais").
@@ -672,10 +677,10 @@ begin
   if new.origem in ('bloqueio', 'plano') then return new; end if;
   if new.origem = 'painel' then
     if new.dentist_id is not null then
-      perform public.push_para(array[new.dentist_id], 'Reserva feita pela Dra. Thalia', public.hora_txt(new.date, new.h_from, new.h_to), './#dentista', 'reserva-' || new.id);
+      perform public.push_para(array[new.dentist_id], 'Reserva feita pela Dra. Thalia', public.hora_txt(new.date, new.ini, new.fim), './#dentista', 'reserva-' || new.id);
     end if;
   else
-    perform public.push_admins('Nova reserva · ' || new.nome, public.hora_txt(new.date, new.h_from, new.h_to), 'nova-' || coalesce(new.serie, new.id::text));
+    perform public.push_admins('Nova reserva · ' || new.nome, public.hora_txt(new.date, new.ini, new.fim), 'nova-' || coalesce(new.serie, new.id::text));
   end if;
   return new;
 exception when others then return new;
@@ -1049,7 +1054,7 @@ begin
       and not exists (select 1 from public.cobrancas k where k.dentist_id = b.dentist_id and k.enviado_em > now() - interval '3 days')
     group by b.dentist_id, d.nome, d.email
   loop
-    select string_agg('<li>' || public.quando_txt(b.date, b.h_from, b.h_to) || ' · ' || public.brl(b.valor) || '</li>', '' order by b.date) into lista
+    select string_agg('<li>' || public.quando_txt(b.date, b.ini, b.fim) || ' · ' || public.brl(b.valor) || '</li>', '' order by b.date) into lista
     from public.bookings b where b.dentist_id = r.dentist_id and b.status in ('ativo', 'credito', 'taxa') and not b.pago and b.origem <> 'bloqueio'
       and coalesce(b.valor, 0) > 0 and b.comprovante_em is null and b.comprovante_path is null and b.date < public.agora_local()::date;
     perform public.enviar_email(r.email, r.nome, 'Pagamento pendente · ' || public.brl(r.total),
@@ -1149,8 +1154,9 @@ end $$;
 create or replace function public.ics_txt(t text) returns text language sql immutable as $$
   select replace(replace(replace(replace(replace(coalesce(t, ''), '\', '\\'), ';', '\;'), ',', '\,'), E'\r', ''), E'\n', '\n')
 $$;
-create or replace function public.ics_utc(d date, h int) returns text language sql immutable as $$
-  select to_char(((d + make_time(h, 0, 0)) at time zone 'America/Sao_Paulo') at time zone 'UTC', 'YYYYMMDD"T"HH24MISS"Z"')
+drop function if exists public.ics_utc(date, int);
+create or replace function public.ics_utc(d date, h numeric) returns text language sql immutable as $$
+  select to_char(((d + make_interval(mins => round(h * 60)::int)) at time zone 'America/Sao_Paulo') at time zone 'UTC', 'YYYYMMDD"T"HH24MISS"Z"')
 $$;
 create or replace function public.ics_fold(l text) returns text language plpgsql immutable as $$
 declare o text := ''; begin
@@ -1171,7 +1177,7 @@ begin
     select * from public.bookings where status = 'ativo' and date between public.agora_local()::date - 60 and public.agora_local()::date + 180 order by date, h_from
   loop
     o := o || E'BEGIN:VEVENT\r\n' || 'UID:' || r.id || E'@consultorio-thalia\r\n' || 'DTSTAMP:' || stamp || E'\r\n'
-      || 'DTSTART:' || public.ics_utc(r.date, r.h_from) || E'\r\n' || 'DTEND:' || public.ics_utc(r.date, r.h_to) || E'\r\n'
+      || 'DTSTART:' || public.ics_utc(r.date, r.ini) || E'\r\n' || 'DTEND:' || public.ics_utc(r.date, r.fim) || E'\r\n'
       || public.ics_fold('SUMMARY:' || public.ics_txt(case when r.origem = 'bloqueio' then 'Bloqueado · ' || r.nome else r.nome || ' · ' || (r.h_to - r.h_from) || 'h' end))
       || public.ics_fold('DESCRIPTION:' || public.ics_txt(case when r.origem = 'bloqueio' then 'Horário bloqueado no painel.' else
            concat_ws(E'\n', 'WhatsApp: ' || r.tel, 'CRO: ' || r.cro, 'Pedido especial: ' || r.pedido,
@@ -1367,19 +1373,26 @@ alter table public.slots add column if not exists consulta boolean not null defa
 create or replace function public.horas_da_consulta(i time, f time) returns setof int language sql immutable as $$
   select generate_series(extract(hour from i)::int, ceil(extract(epoch from f) / 3600)::int - 1)
 $$;
+-- Meias horas que a consulta toca (índice = hora * 2 + metade; 27 = 13h30–14h00).
+create or replace function public.meias_da_consulta(i time, f time) returns setof int language sql immutable as $$
+  select generate_series(floor(extract(epoch from i) / 1800)::int, ceil(extract(epoch from f) / 1800)::int - 1)
+$$;
 
 create or replace function public.recalc_slots_consultas(d date) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if d is null then return; end if;
+  -- v15: em meias horas (coluna "metade"). Uma consulta das 13h15 às 13h45 ocupa 13h00–13h30 e 13h30–14h00.
   delete from public.slots s where s.date = d and s.consulta and s.booking_id is null
     and not exists (select 1 from public.consultas c where c.data = d and c.status <> 'cancelada'
-                    and s.hour in (select public.horas_da_consulta(c.inicio, c.fim)));
-  insert into public.slots (date, hour, booking_id, consulta)
-  select distinct d, h, null::uuid, true
-  from public.consultas c, lateral public.horas_da_consulta(c.inicio, c.fim) h
+                    and s.hour * 2 + s.metade in (select public.meias_da_consulta(c.inicio, c.fim)));
+  perform set_config('app.slots_meia', 'on', true);
+  insert into public.slots (date, hour, metade, booking_id, consulta)
+  select distinct d, m / 2, m % 2, null::uuid, true
+  from public.consultas c, lateral public.meias_da_consulta(c.inicio, c.fim) m
   where c.data = d and c.status <> 'cancelada'
-  on conflict (date, hour) do nothing;
+  on conflict (date, hour, metade) do nothing;
+  perform set_config('app.slots_meia', 'off', true);
 end $$;
 revoke execute on function public.recalc_slots_consultas(date) from public, anon, authenticated;
 
@@ -1394,7 +1407,7 @@ begin
     raise exception 'CONSULTA_CONFLITO';
   end if;
   if exists (select 1 from public.slots s where s.date = new.data and s.booking_id is not null
-             and s.hour in (select public.horas_da_consulta(new.inicio, new.fim))) then
+             and s.hour * 2 + s.metade in (select public.meias_da_consulta(new.inicio, new.fim))) then
     raise exception 'HORARIO_OCUPADO';
   end if;
   return new;
@@ -2074,7 +2087,7 @@ begin
   end if;
   new.id := old.id; new.dentist_id := old.dentist_id; new.nome := old.nome; new.cro := old.cro;
   new.tel := old.tel; new.primeira := old.primeira; new.date := old.date; new.h_from := old.h_from;
-  new.h_to := old.h_to; new.status := old.status; new.origem := old.origem; new.serie := old.serie;
+  new.h_to := old.h_to; new.meia := old.meia; new.status := old.status; new.origem := old.origem; new.serie := old.serie;
   new.conf_aberta_em := old.conf_aberta_em; new.pago := old.pago; new.pago_em := old.pago_em;
   new.criado_em := old.criado_em; new.email := old.email; new.lembrete_em := old.lembrete_em;
   new.plano_id := old.plano_id; new.plano_data_orig := old.plano_data_orig;
@@ -2157,15 +2170,15 @@ begin
   if new.origem <> 'bloqueio' and new.status <> 'taxa' then
     if new.status = 'credito' then
       perform public.enviar_email(c.email_admin, 'Dra. Thalia', 'Dia do plano liberado · ' || new.nome,
-        '<p><b>' || public.esc_html(new.nome) || '</b> avisou que não vai usar este dia do plano mensal:</p><p><b>' || public.quando_txt(new.date, new.h_from, new.h_to) || '</b></p><p>O dia virou crédito para remarcar no mesmo mês, e o horário ficou livre.</p>');
+        '<p><b>' || public.esc_html(new.nome) || '</b> avisou que não vai usar este dia do plano mensal:</p><p><b>' || public.quando_txt(new.date, new.ini, new.fim) || '</b></p><p>O dia virou crédito para remarcar no mesmo mês, e o horário ficou livre.</p>');
     else
       perform public.enviar_email(c.email_admin, 'Dra. Thalia', 'Reserva cancelada · ' || new.nome,
-        '<p>A reserva de <b>' || public.esc_html(new.nome) || '</b> foi cancelada:</p><p><b>' || public.quando_txt(new.date, new.h_from, new.h_to) || '</b></p><p>O horário voltou a ficar livre.</p>');
+        '<p>A reserva de <b>' || public.esc_html(new.nome) || '</b> foi cancelada:</p><p><b>' || public.quando_txt(new.date, new.ini, new.fim) || '</b></p><p>O horário voltou a ficar livre.</p>');
     end if;
   end if;
   for w in
     select e.*, d.email as dest from public.espera e join public.dentists d on d.id = e.dentist_id
-    where e.date = new.date and e.h_from < new.h_to and e.h_to > new.h_from
+    where e.date = new.date and e.h_from < new.fim and e.h_to > new.ini
       and (new.dentist_id is null or e.dentist_id <> new.dentist_id)
       and not exists (select 1 from public.slots s where s.date = e.date and s.hour >= e.h_from and s.hour < e.h_to)
   loop
@@ -2187,17 +2200,17 @@ begin
     if new.origem <> 'bloqueio' then
       if adm and new.dentist_id is not null then
         perform public.push_para(array[new.dentist_id], case when new.status = 'credito' then 'Dia do plano virou crédito' when new.status = 'taxa' then 'Reserva cancelada com taxa' else 'Reserva cancelada' end,
-          case when new.status = 'taxa' then 'A Dra. Thalia cancelou sua reserva de ' || public.hora_txt(new.date, new.h_from, new.h_to) || '. Taxa por cancelamento fora do prazo: ' || public.brl(new.valor) || '.'
-               when new.status = 'credito' then 'A Dra. Thalia liberou o dia ' || public.hora_txt(new.date, new.h_from, new.h_to) || ' do seu plano. Use o crédito para remarcar no mesmo mês.'
-               else 'A Dra. Thalia cancelou sua reserva de ' || public.hora_txt(new.date, new.h_from, new.h_to) || '.' end, './#dentista', 'reserva-' || new.id);
+          case when new.status = 'taxa' then 'A Dra. Thalia cancelou sua reserva de ' || public.hora_txt(new.date, new.ini, new.fim) || '. Taxa por cancelamento fora do prazo: ' || public.brl(new.valor) || '.'
+               when new.status = 'credito' then 'A Dra. Thalia liberou o dia ' || public.hora_txt(new.date, new.ini, new.fim) || ' do seu plano. Use o crédito para remarcar no mesmo mês.'
+               else 'A Dra. Thalia cancelou sua reserva de ' || public.hora_txt(new.date, new.ini, new.fim) || '.' end, './#dentista', 'reserva-' || new.id);
       elsif not adm then
         perform public.push_admins(case when new.status = 'credito' then 'Dia do plano liberado · ' else 'Reserva cancelada · ' end || new.nome,
-          public.hora_txt(new.date, new.h_from, new.h_to) || case when new.status = 'credito' then '. Virou crédito; o horário ficou livre.' else '. O horário ficou livre.' end, 'cancel-' || new.id);
+          public.hora_txt(new.date, new.ini, new.fim) || case when new.status = 'credito' then '. Virou crédito; o horário ficou livre.' else '. O horário ficou livre.' end, 'cancel-' || new.id);
       end if;
     end if;
     for w in
       select distinct e.dentist_id, e.date, e.h_from, e.h_to from public.espera e
-      where e.date = new.date and e.h_from < new.h_to and e.h_to > new.h_from
+      where e.date = new.date and e.h_from < new.fim and e.h_to > new.ini
         and (new.dentist_id is null or e.dentist_id <> new.dentist_id)
         and not exists (select 1 from public.slots s where s.date = e.date and s.hour >= e.h_from and s.hour < e.h_to)
     loop
@@ -2205,10 +2218,10 @@ begin
     end loop;
   end if;
   if not old.pago and new.pago and new.dentist_id is not null then
-    perform public.push_para(array[new.dentist_id], 'Pagamento confirmado', 'A Dra. Thalia confirmou o pagamento da reserva de ' || public.hora_txt(new.date, new.h_from, new.h_to) || '.', './#dentista', 'pago-' || new.id);
+    perform public.push_para(array[new.dentist_id], 'Pagamento confirmado', 'A Dra. Thalia confirmou o pagamento da reserva de ' || public.hora_txt(new.date, new.ini, new.fim) || '.', './#dentista', 'pago-' || new.id);
   end if;
   if new.comprovante_path is not null and new.comprovante_path is distinct from old.comprovante_path then
-    perform public.push_admins('Comprovante enviado · ' || new.nome, 'Pagamento da reserva de ' || public.hora_txt(new.date, new.h_from, new.h_to) || '.', 'comp-' || new.id);
+    perform public.push_admins('Comprovante enviado · ' || new.nome, 'Pagamento da reserva de ' || public.hora_txt(new.date, new.ini, new.fim) || '.', 'comp-' || new.id);
   end if;
   return new;
 exception when others then return new;
@@ -2607,6 +2620,55 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke execute on function public.wifi_consultorio() from public, anon;
 grant execute on function public.wifi_consultorio() to authenticated;
+
+-- =====================================================================
+-- v15 (dez/2026): dentistas podem começar o aluguel na meia hora (ex.: 13h30 às 14h30),
+-- sempre em horas inteiras (mínimo 1 hora) e com o mesmo preço por hora.
+-- Cada vaga da agenda passa a valer meia hora: "metade" 0 = :00 às :30, 1 = :30 à hora seguinte.
+-- =====================================================================
+alter table public.bookings add column if not exists meia boolean not null default false;
+alter table public.bookings add column if not exists ini numeric generated always as (h_from + case when meia then 0.5 else 0 end) stored;
+alter table public.bookings add column if not exists fim numeric generated always as (h_to + case when meia then 0.5 else 0 end) stored;
+
+-- Vagas de meia hora. Cada hora já ocupada vira as duas metades (nenhuma reserva muda de horário).
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'slots' and column_name = 'metade') then
+    alter table public.slots add column metade smallint not null default 0 check (metade in (0, 1));
+    alter table public.slots drop constraint slots_pkey;
+    insert into public.slots (date, hour, metade, booking_id, consulta) select date, hour, 1, booking_id, consulta from public.slots;
+    alter table public.slots add primary key (date, hour, metade);
+  end if;
+end $$;
+
+-- Quem ocupa uma hora inteira (bloqueios, planos, crédito do plano) ocupa automaticamente as duas metades.
+create or replace function public.slot_meia_seguinte() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce(current_setting('app.slots_meia', true), '') = 'on' then return null; end if;
+  insert into public.slots (date, hour, metade, booking_id, consulta) values (new.date, new.hour, 1, new.booking_id, new.consulta);
+  return null;
+end $$;
+revoke execute on function public.slot_meia_seguinte() from public, anon, authenticated;
+drop trigger if exists slot_meia_seguinte on public.slots;
+create trigger slot_meia_seguinte after insert on public.slots for each row when (new.metade = 0) execute function public.slot_meia_seguinte();
+
+-- Ocupa as meias horas de uma reserva. Se alguma já estiver ocupada, dá erro e quem chamou desfaz tudo.
+create or replace function public.ocupar_slots(p_date date, p_from int, p_to int, p_meia boolean, p_booking uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare i int; a int := p_from * 2 + case when p_meia then 1 else 0 end;
+begin
+  perform set_config('app.slots_meia', 'on', true);
+  for i in a .. a + (p_to - p_from) * 2 - 1 loop
+    insert into public.slots (date, hour, metade, booking_id) values (p_date, i / 2, i % 2, p_booking);
+  end loop;
+  perform set_config('app.slots_meia', 'off', true);
+end $$;
+revoke execute on function public.ocupar_slots(date, int, int, boolean, uuid) from public, anon, authenticated;
+
+-- Hora para textos: 8 → "08h", 13.5 → "13h30".
+create or replace function public.h_txt(h numeric) returns text language sql immutable as $$
+  select lpad(floor(h)::int::text, 2, '0') || 'h' || case when h % 1 <> 0 then '30' else '' end
+$$;
 
 -- ---------- Arquivos: fotos do consultório (públicas) e comprovantes (privados) ----------
 do $$

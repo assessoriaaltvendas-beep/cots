@@ -8,7 +8,10 @@ if (window.UNDO_MS == null) window.UNDO_MS = 0;
   function createClient() {
     const db = LS('mockdb') || { slots: [], bookings: [], dentists: [], avisos: [], problemas: [], espera: [], admins: [], users: [] };
     ['faq','app_config','pacientes','consultas','evolucoes','paciente_docs','termos_versoes','termos_aceites','planos','pac_orcamentos','pac_pagamentos'].forEach(t => { db[t] = db[t] || []; }); db.files = db.files || { fotos: [], comprovantes: [] }; db.files.pacientes = db.files.pacientes || []; db.secret = db.secret || null; db.sent = db.sent || [];
-    const save = () => SV('mockdb', db);
+    // v15: vagas de meia hora. Vaga gravada sem "metade" (hora inteira) vira as duas metades.
+    const normSlots = () => { if (db.slots.some(s => s.metade == null)) db.slots = db.slots.flatMap(s => s.metade == null ? [{ ...s, metade: 0 }, { ...s, metade: 1 }] : [s]); };
+    const save = () => { normSlots(); SV('mockdb', db); };
+    normSlots();
     if (!db.termos_versoes.length) db.termos_versoes.push({ id: 'tv1', versao: 1, texto: (window.TERMOS_MOCK || 'TERMOS E CONDIÇÕES DE USO\nCOTS – teste\n1. Cancelamentos e reembolsos\nTexto de teste dos termos com mais de vinte letras.'), resumo: 'Versão inicial', criado_em: '2026-10-01T10:00:00' });
     if (window.MOCK_TERMOS_OK) db.dentists.forEach(d => { if (d.termos_versao == null) d.termos_versao = 1; });
     const termAtual = () => db.termos_versoes.slice().sort((a, b) => b.versao - a.versao)[0];
@@ -131,18 +134,22 @@ if (window.UNDO_MS == null) window.UNDO_MS = 0;
       if (name === 'calc_dados') { if (!uid() || !isComp()) return ERR('SEM_PERMISSAO'); const c = db.calc; return OK({ base: c.base, atualizadaEm: c.em || null, atualizadaPor: c.por || null, itens: c.itens, log: c.log.slice(0, 30) }); }
       if (name === 'salvar_calc') { if (!isComp()) return ERR('SEM_PERMISSAO'); const c = db.calc; if (a.p_itens != null && !Array.isArray(a.p_itens)) return ERR('DADOS_INVALIDOS'); if (a.p_itens != null) c.itens = a.p_itens; c.liberada = false; if (a.p_base != null) c.base = a.p_base; c.em = new Date().toISOString(); c.por = nomeDe(uid()); c.log.unshift({ quando: c.em, autor: c.por, acao: a.p_acao }); save(); return OK(); }
       if (name === 'reservar') {
-        const start = new Date(`${a.p_date}T${String(a.p_from).padStart(2, '0')}:00`);
+        const meia = !!a.p_meia, i0 = a.p_from * 2 + (meia ? 1 : 0), i1 = a.p_to * 2 + (meia ? 1 : 0);
+        if (a.p_from < (CF().abre ?? 8) || a.p_to + (meia ? .5 : 0) > (CF().fecha ?? 22) || a.p_to <= a.p_from) return ERR('HORARIO_INVALIDO');
+        if (meia && usaPer(a.p_from, a.p_to)) return ERR('FORA_DO_PERIODO');
+        const start = new Date(`${a.p_date}T${String(a.p_from).padStart(2, '0')}:${meia ? '30' : '00'}`);
         if (start <= now()) return { data: null, error: { message: 'HORARIO_PASSADO' } };
-        for (let h = a.p_from; h < a.p_to; h++) if (db.slots.some(s => s.date === a.p_date && s.hour === h)) return { data: null, error: { message: 'HORARIO_OCUPADO' } };
+        normSlots();
+        for (let i = i0; i < i1; i++) if (db.slots.some(s => s.date === a.p_date && s.hour * 2 + s.metade === i)) return { data: null, error: { message: 'HORARIO_OCUPADO' } };
         let dent = db.dentists.find(d => d.id === uid()); let origem = dent ? a.p_origem : (isAdmin() ? 'painel' : 'site');
         if (!isAdmin() && usaPer(a.p_from, a.p_to) && precoPer(a.p_from, a.p_to) == null) return { data: null, error: { message: 'FORA_DO_PERIODO' } };
         if (!isAdmin() && dent && (dent.termos_versao || 0) < termAtual().versao) return ERR('TERMOS_PENDENTES');
         if (!isAdmin()) { if (!dent) return { data: null, error: { message: 'LOGIN_NECESSARIO' } }; if ((dent.status || 'liberado') === 'pendente') return { data: null, error: { message: 'CONTA_PENDENTE' } }; if (dent.status === 'bloqueado') return { data: null, error: { message: 'CONTA_BLOQUEADA' } }; }
         if (a.p_dentist && isAdmin()) { dent = db.dentists.find(d => d.id === a.p_dentist); origem = 'painel'; }
         const id = uuid();
-        db.bookings.push({ id, dentist_id: dent ? dent.id : null, nome: a.p_nome, cro: a.p_cro || null, tel: a.p_tel, primeira: a.p_primeira, date: a.p_date, h_from: a.p_from, h_to: a.p_to, status: 'ativo',
+        db.bookings.push({ id, dentist_id: dent ? dent.id : null, nome: a.p_nome, cro: a.p_cro || null, tel: a.p_tel, primeira: a.p_primeira, date: a.p_date, h_from: a.p_from, h_to: a.p_to, meia, ini: a.p_from + (meia ? .5 : 0), fim: a.p_to + (meia ? .5 : 0), status: 'ativo',
           origem, email: a.p_email || null, valor: precoReserva(a.p_date, a.p_from, a.p_to), pedido: a.p_pedido, serie: a.p_serie, conf_aberta_em: null, comprovante_em: null, pago: false, pago_em: null, checklist: null, avaliacao: null, criado_em: new Date().toISOString() });
-        for (let h = a.p_from; h < a.p_to; h++) db.slots.push({ date: a.p_date, hour: h, booking_id: id });
+        for (let i = i0; i < i1; i++) db.slots.push({ date: a.p_date, hour: Math.floor(i / 2), metade: i % 2, booking_id: id });
         save(); db.sent.push('confirmacao'); save(); return { data: id, error: null };
       }
       if (name === 'bloquear') {

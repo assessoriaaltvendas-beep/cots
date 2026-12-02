@@ -1,0 +1,34 @@
+M1 lucas 13h30-14h30|t
+M1 metades|13/1 14/0
+M1 ini fim valor|13.5|14.5|50.00|t
+ERROR:  HORARIO_OCUPADO
+ERROR:  HORARIO_OCUPADO
+M3 mari 14h30-15h30|t
+M4 mari 12-13 encosta|t
+ERROR:  HORARIO_OCUPADO
+M5 mari 15h30-16h30 encosta|t
+ERROR:  FORA_DO_PERIODO
+M6 meia com 3h|t
+ERROR:  HORARIO_INVALIDO
+M7 termina no fechamento|t
+M8 sem meia continua igual|t
+M8 metades d1|12/0 12/1 13/1 14/0 14/1 15/0 15/1 16/0
+M9 bloquear 17-18|t
+M9 metades 17|2
+ERROR:  HORARIO_OCUPADO
+M9 sem sobra 16/0|0
+M10 admin reserva meia p/ lucas|t
+M11 quando|segunda-feira, 07/12/2026, das 13:30 às 14:30
+M11 quando inteira|segunda-feira, 07/12/2026, das 08:00 às 13:00
+M11 hora|seg, 07/12, 13h30 às 15h30|seg, 07/12, 9h às 10h
+M11 h_txt|08h|13h30
+M11 ics|20261207T163000Z|20261207T160000Z
+M12 metades consulta|13/0 13/1
+ERROR:  HORARIO_OCUPADO
+M12 mari 14-15 livre|t
+M13 consulta 13h-13h30 antes da meia|1
+ERROR:  HORARIO_OCUPADO
+M13 consulta 13h30 cruza reserva 13h30|1
+M14 lucas cancela|t
+M14 metades 13-14 livres|0
+M15 meia protegida|4
