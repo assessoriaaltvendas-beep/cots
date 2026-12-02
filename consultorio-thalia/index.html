@@ -4991,19 +4991,22 @@ function newBookingForm() {
   const q = s => f.querySelector(s);
   const hours = () => {
     const d = q('#nf-date').value, h1 = q('#nf-h1'), h2 = q('#nf-h2');
-    if (!d) { h1.innerHTML = h2.innerHTML = ''; return; }
+    if (!d) { h1.innerHTML = h2.innerHTML = ''; q('#nf-busy').textContent = 'Escolha a data para ver os horários livres.'; return; }
     const day = new Date(d + 'T12:00');
     if (!dayOpen(day)) { h1.innerHTML = h2.innerHTML = ''; q('#nf-busy').textContent = 'O consultório não abre nesse dia.'; return; }
-    const livres = []; for (let h = CFG.abre; h < CFG.fecha; h++) if (!isBusy(d, h) && !isPast(d, h)) livres.push(h);
+    // v15: começa na hora cheia ou na meia hora; sempre horas inteiras; na meia hora até 3 horas (mesma regra do dentista)
+    const livre = h => !S.slots[keyOf(d, h)] && !isPast(d, h);
+    const livres = []; for (let h = CFG.abre; h + 1 <= CFG.fecha; h += .5) if (livre(h) && livre(h + .5)) livres.push(h);
     const keep = +h1.value;
     h1.innerHTML = livres.map(h => `<option value="${h}">${hh(h)}</option>`).join('');
     if (livres.includes(keep)) h1.value = String(keep);
-    const a = +h1.value; let z = a; while (z < CFG.fecha && !isBusy(d, z) && !isPast(d, z)) z++;
+    const a = +h1.value, max = a % 1 ? Math.min(CFG.fecha, a + 3) : CFG.fecha;
+    let z = a; while (z + 1 <= max && livre(z) && livre(z + .5)) z++;
     const keep2 = +h2.value;
     h2.innerHTML = livres.length ? hourOpts(a + 1, z, a + 1) : '';
-    if (keep2 > a && keep2 <= z) h2.value = String(keep2);
-    const oc = []; for (let h = CFG.abre; h < CFG.fecha; h++) if (isBusy(d, h)) oc.push(hh(h));
-    q('#nf-busy').textContent = !livres.length ? 'Não há horas livres nesse dia.' : oc.length ? `Ocupado nesse dia: ${oc.join(', ')}.` : 'Dia todo livre.';
+    if (keep2 > a && keep2 <= z && (keep2 - a) % 1 === 0) h2.value = String(keep2);
+    const oc = []; for (let h = CFG.abre; h < CFG.fecha; h += .5) if (S.slots[keyOf(d, h)]) { const l = oc[oc.length - 1]; if (l && l[1] === h) l[1] = h + .5; else oc.push([h, h + .5]); }
+    q('#nf-busy').textContent = !livres.length ? 'Não há horas livres nesse dia.' : oc.length ? `Ocupado nesse dia: ${oc.map(([x, y]) => `${hh(x)}–${hh(y)}`).join(', ')}.` : 'Dia todo livre.';
   };
   q('#nf-dent').addEventListener('change', () => { q('#nf-novo').hidden = !!q('#nf-dent').value; });
   q('#nf-date').addEventListener('change', hours); q('#nf-h1').addEventListener('change', hours);
